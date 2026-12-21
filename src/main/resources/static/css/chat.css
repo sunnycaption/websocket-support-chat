@@ -1,0 +1,61 @@
+/* Dùng chung cho customer.html và admin.html */
+.chat-box {
+    height: 60vh;
+    overflow-y: auto;
+    background: #f5f7fb;
+    padding: 1rem;
+}
+.msg {
+    display: flex;
+    margin-bottom: .6rem;
+}
+.msg.mine {
+    justify-content: flex-end;
+}
+.bubble {
+    max-width: 75%;
+    padding: .5rem .8rem;
+    border-radius: 1rem;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.msg.mine .bubble {
+    background: #0d6efd;
+    color: #fff;
+}
+.bubble .meta {
+    font-size: .75rem;
+    opacity: .75;
+    margin-bottom: .15rem;
+}
+.msg.system {
+    justify-content: center;
+}
+.msg.system span {
+    font-size: .8rem;
+    color: #6c757d;
+    background: #e9ecef;
+    padding: .15rem .7rem;
+    border-radius: 1rem;
+}
+.room-item {
+    cursor: pointer;
+}
+.room-item .preview {
+    font-size: .8rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.status-dot {
+    display: inline-block;
+    width: .6rem;
+    height: .6rem;
+    border-radius: 50%;
+    background: #adb5bd;
+}
+.status-dot.online {
+    background: #198754;
+}

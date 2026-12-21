@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="vi" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Khách hàng - Chat hỗ trợ</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link th:href="@{/css/chat.css}" href="/css/chat.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+<main class="container py-4" style="max-width: 720px">
+    <a href="/" class="text-decoration-none small">&larr; Trang chủ</a>
+
+    <!-- Bước 1: nhập tên -->
+    <div id="login-card" class="card shadow-sm mt-3">
+        <div class="card-body p-4">
+            <h1 class="h4 mb-3">🙋 Chat với bộ phận hỗ trợ</h1>
+            <form id="login-form">
+                <label for="customer-name" class="form-label">Tên / email / mã khách hàng</label>
+                <input id="customer-name" class="form-control mb-3" maxlength="50" required autofocus
+                       placeholder="Ví dụ: Nguyễn Văn A">
+                <button class="btn btn-primary w-100" type="submit">Bắt đầu chat</button>
+                <div id="login-error" class="text-danger small mt-2"></div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Bước 2: khung chat -->
+    <div id="chat-card" class="card shadow-sm mt-3 d-none">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <div>
+                <strong>Bộ phận hỗ trợ khách hàng</strong>
+                <div class="small text-muted">Bạn: <span id="me"></span> · Phòng: <code id="room-id"></code></div>
+            </div>
+            <span id="conn-status" class="badge bg-secondary">Đang kết nối...</span>
+        </div>
+        <div id="messages" class="chat-box" aria-live="polite"></div>
+        <div class="card-footer">
+            <form id="message-form" class="d-flex gap-2">
+                <label for="message-input" class="visually-hidden">Tin nhắn</label>
+                <input id="message-input" class="form-control" maxlength="1000" autocomplete="off"
+                       placeholder="Nhập tin nhắn..." disabled>
+                <button id="send-btn" class="btn btn-primary" type="submit" disabled>Gửi</button>
+            </form>
+        </div>
+    </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/sockjs-client@1.6.1/dist/sockjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+<script>
+    let stompClient = null;
+    let room = null; // { roomId, customerName, ... } do server trả về
+
+    const $ = (id) => document.getElementById(id);
+
+    // 1) Khách nhập tên -> gọi REST tạo phòng riêng -> mở kết nối WebSocket
+    $('login-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = $('customer-name').value.trim();
+        if (!name) return;
+
+        const res = await fetch('/api/rooms', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({customerName: name})
+        });
+        if (!res.ok) {
+            $('login-error').textContent = 'Không tạo được phòng chat, vui lòng thử lại.';
+            return;
+        }
+        room = await res.json();
+
+        $('me').textContent = room.customerName;
+        $('room-id').textContent = room.roomId;
+        $('login-card').classList.add('d-none');
+        $('chat-card').classList.remove('d-none');
+        connect();
+    });
+
+    // 2) Kết nối STOMP qua SockJS tới endpoint /ws (server cấu hình trong WebSocketConfig)
+    function connect() {
+        stompClient = Stomp.over(new SockJS('/ws'));
+        stompClient.debug = null; // tắt log STOMP; bật lại để xem các frame CONNECT/SUBSCRIBE/SEND
+        stompClient.connect({}, onConnected, onError);
+    }
+
+    async function onConnected() {
+        setStatus('Đã kết nối', 'bg-success');
+
+        // Tải lịch sử cũ (nếu khách quay lại với cùng tên)
+        const history = await fetch(`/api/rooms/${room.roomId}/messages`).then(r => r.json());
+        $('messages').innerHTML = '';
+        history.forEach(showMessage);
+
+        // Nhận tin nhắn real-time của phòng mình
+        stompClient.subscribe(`/topic/room/${room.roomId}`, (frame) => showMessage(JSON.parse(frame.body)));
+
+        // Báo cho server biết khách đã vào phòng (server sẽ gửi thông báo JOIN cho admin)
+        stompClient.send('/app/chat.join', {}, JSON.stringify({roomId: room.roomId}));
+
+        $('message-input').disabled = false;
+        $('send-btn').disabled = false;
+        $('message-input').focus();
+    }
+
+    function onError() {
+        setStatus('Mất kết nối - đang thử lại...', 'bg-danger');
+        $('message-input').disabled = true;
+        $('send-btn').disabled = true;
+        setTimeout(connect, 3000);
+    }
+
+    // 3) Gửi tin nhắn tới /app/chat.send -> ChatController.send()
+    $('message-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const content = $('message-input').value.trim();
+        if (!content || !stompClient) return;
+        stompClient.send('/app/chat.send', {}, JSON.stringify({roomId: room.roomId, content: content}));
+        $('message-input').value = '';
+    });
+
+    function showMessage(msg) {
+        const row = document.createElement('div');
+        if (msg.type === 'CHAT') {
+            row.className = 'msg' + (msg.senderRole === 'CUSTOMER' ? ' mine' : '');
+            const bubble = document.createElement('div');
+            bubble.className = 'bubble';
+            const meta = document.createElement('div');
+            meta.className = 'meta';
+            meta.textContent = `${msg.senderRole === 'AGENT' ? '🎧 ' : ''}${msg.sender} · ${msg.timestamp}`;
+            const text = document.createElement('div');
+            text.textContent = msg.content; // textContent để chống chèn HTML/XSS
+            bubble.append(meta, text);
+            row.appendChild(bubble);
+        } else {
+            row.className = 'msg system';
+            const span = document.createElement('span');
+            span.textContent = `${msg.content} · ${msg.timestamp}`;
+            row.appendChild(span);
+        }
+        $('messages').appendChild(row);
+        $('messages').scrollTop = $('messages').scrollHeight;
+    }
+
+    function setStatus(text, cls) {
+        $('conn-status').textContent = text;
+        $('conn-status').className = 'badge ' + cls;
+    }
+</script>
+</body>
+</html>

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="vi" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Nhân viên hỗ trợ - Chat hỗ trợ</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link th:href="@{/css/chat.css}" href="/css/chat.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+<nav class="navbar navbar-dark bg-success">
+    <div class="container-fluid">
+        <a class="navbar-brand" href="/">🎧 Bảng điều khiển hỗ trợ</a>
+        <div class="d-flex align-items-center gap-2">
+            <label for="agent-name" class="text-white small">Tên nhân viên</label>
+            <input id="agent-name" class="form-control form-control-sm" style="width: 180px"
+                   maxlength="50" value="Nhân viên hỗ trợ">
+            <span id="conn-status" class="badge bg-secondary">Đang kết nối...</span>
+        </div>
+    </div>
+</nav>
+
+<main class="container-fluid py-3">
+    <div class="row g-3">
+        <!-- Cột trái: danh sách khách hàng -->
+        <div class="col-md-4 col-lg-3">
+            <div class="card shadow-sm">
+                <div class="card-header"><strong>Khách hàng</strong> (<span id="room-count">0</span>)</div>
+                <div id="room-list" class="list-group list-group-flush">
+                    <div id="no-rooms" class="list-group-item text-muted small">Chưa có khách nào.</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Cột phải: khung chat của phòng đang chọn -->
+        <div class="col-md-8 col-lg-9">
+            <div class="card shadow-sm">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <div id="chat-title" class="fw-semibold">← Chọn một khách hàng để bắt đầu trả lời</div>
+                    <span id="customer-status" class="small text-muted"></span>
+                </div>
+                <div id="messages" class="chat-box" aria-live="polite"></div>
+                <div class="card-footer">
+                    <form id="message-form" class="d-flex gap-2">
+                        <label for="message-input" class="visually-hidden">Tin nhắn</label>
+                        <input id="message-input" class="form-control" maxlength="1000" autocomplete="off"
+                               placeholder="Nhập câu trả lời..." disabled>
+                        <button id="send-btn" class="btn btn-success" type="submit" disabled>Gửi</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/sockjs-client@1.6.1/dist/sockjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+<script>
+    let stompClient = null;
+    const rooms = new Map();      // roomId -> thông tin phòng (ChatRoom)
+    const unread = new Map();     // roomId -> số hoạt động mới chưa xem
+    let activeRoomId = null;
+    let roomSubscription = null;  // subscription của phòng đang mở
+
+    const $ = (id) => document.getElementById(id);
+
+    function connect() {
+        stompClient = Stomp.over(new SockJS('/ws'));
+        stompClient.debug = null;
+        stompClient.connect({}, onConnected, onError);
+    }
+
+    async function onConnected() {
+        setStatus('Đã kết nối', 'bg-light text-success');
+
+        // Danh sách phòng hiện có
+        const list = await fetch('/api/rooms').then(r => r.json());
+        list.forEach(r => rooms.set(r.roomId, r));
+        renderRooms();
+
+        // Cập nhật real-time: khách mới vào, khách nhắn tin, khách online/offline
+        stompClient.subscribe('/topic/admin/rooms', (frame) => {
+            const room = JSON.parse(frame.body);
+            const old = rooms.get(room.roomId);
+            if (room.roomId !== activeRoomId && old && old.lastMessage !== room.lastMessage) {
+                unread.set(room.roomId, (unread.get(room.roomId) || 0) + 1);
+            }
+            rooms.set(room.roomId, room);
+            renderRooms();
+            if (room.roomId === activeRoomId) renderCustomerStatus();
+        });
+
+        // Kết nối lại sau khi rớt mạng: mở lại phòng đang xem
+        if (activeRoomId) openRoom(activeRoomId);
+    }
+
+    function onError() {
+        setStatus('Mất kết nối - đang thử lại...', 'bg-danger');
+        setChatEnabled(false);
+        setTimeout(connect, 3000);
+    }
+
+    function renderRooms() {
+        const container = $('room-list');
+        container.innerHTML = '';
+        const sorted = [...rooms.values()].sort((a, b) => (b.lastActivity || '').localeCompare(a.lastActivity || ''));
+        $('room-count').textContent = sorted.length;
+        if (sorted.length === 0) {
+            container.innerHTML = '<div class="list-group-item text-muted small">Chưa có khách nào.</div>';
+            return;
+        }
+        sorted.forEach(room => {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = 'list-group-item list-group-item-action room-item' + (room.roomId === activeRoomId ? ' active' : '');
+
+            const top = document.createElement('div');
+            top.className = 'd-flex justify-content-between align-items-center';
+            const name = document.createElement('span');
+            name.innerHTML = `<span class="status-dot ${room.online ? 'online' : ''} me-2"></span>`;
+            name.append(document.createTextNode(room.customerName));
+            const right = document.createElement('span');
+            right.className = 'small';
+            const count = unread.get(room.roomId);
+            right.innerHTML = count ? `<span class="badge bg-danger rounded-pill">${count}</span>` : '';
+            right.append(document.createTextNode(' ' + (room.lastActivity || '')));
+            top.append(name, right);
+
+            const preview = document.createElement('div');
+            preview.className = 'preview ' + (room.roomId === activeRoomId ? '' : 'text-muted');
+            preview.textContent = room.lastMessage || 'Chưa có tin nhắn';
+
+            item.append(top, preview);
+            item.addEventListener('click', () => openRoom(room.roomId));
+            container.appendChild(item);
+        });
+    }
+
+    // Chuyển phòng: hủy subscribe phòng cũ, tải lịch sử qua REST, subscribe phòng mới
+    async function openRoom(roomId) {
+        if (roomSubscription) roomSubscription.unsubscribe();
+        activeRoomId = roomId;
+        unread.delete(roomId);
+        renderRooms();
+
+        $('chat-title').textContent = 'Đang chat với: ' + rooms.get(roomId).customerName;
+        renderCustomerStatus();
+
+        const history = await fetch(`/api/rooms/${roomId}/messages`).then(r => r.json());
+        if (roomId !== activeRoomId) return; // admin đã bấm sang phòng khác trong lúc chờ
+        $('messages').innerHTML = '';
+        history.forEach(showMessage);
+
+        roomSubscription = stompClient.subscribe(`/topic/room/${roomId}`, (frame) => showMessage(JSON.parse(frame.body)));
+        setChatEnabled(true);
+        $('message-input').focus();
+    }
+
+    $('message-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const content = $('message-input').value.trim();
+        if (!content || !activeRoomId) return;
+        stompClient.send('/app/chat.send', {}, JSON.stringify({
+            roomId: activeRoomId,
+            sender: $('agent-name').value.trim(),
+            content: content
+        }));
+        $('message-input').value = '';
+    });
+
+    function showMessage(msg) {
+        const row = document.createElement('div');
+        if (msg.type === 'CHAT') {
+            row.className = 'msg' + (msg.senderRole === 'AGENT' ? ' mine' : '');
+            const bubble = document.createElement('div');
+            bubble.className = 'bubble';
+            const meta = document.createElement('div');
+            meta.className = 'meta';
+            meta.textContent = `${msg.sender} · ${msg.timestamp}`;
+            const text = document.createElement('div');
+            text.textContent = msg.content; // textContent để chống chèn HTML/XSS
+            bubble.append(meta, text);
+            row.appendChild(bubble);
+        } else {
+            row.className = 'msg system';
+            const span = document.createElement('span');
+            span.textContent = `${msg.type === 'JOIN' ? '🟢' : '⚪'} ${msg.content} · ${msg.timestamp}`;
+            row.appendChild(span);
+        }
+        $('messages').appendChild(row);
+        $('messages').scrollTop = $('messages').scrollHeight;
+    }
+
+    function renderCustomerStatus() {
+        const room = rooms.get(activeRoomId);
+        $('customer-status').innerHTML = room.online
+            ? '<span class="status-dot online"></span> Đang online'
+            : '<span class="status-dot"></span> Offline';
+    }
+
+    function setChatEnabled(enabled) {
+        $('message-input').disabled = !enabled;
+        $('send-btn').disabled = !enabled;
+    }
+
+    function setStatus(text, cls) {
+        $('conn-status').textContent = text;
+        $('conn-status').className = 'badge ' + cls;
+    }
+
+    connect();
+</script>
+</body>
+</html>
